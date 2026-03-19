@@ -23,6 +23,10 @@ ros::Publisher velocity_pub;
 std::ofstream csv;
 
 constexpr float DEG2RAD = M_PI / 180.0f;
+constexpr float VELOCITY_FILTER_ALPHA = 0.2f;
+
+Eigen::Vector3f filtered_velocity = Eigen::Vector3f::Zero();
+bool has_filtered_velocity = false;
 
 // =================== 速度RANSAC数据结构 ===================
 struct DopplerPoint
@@ -341,6 +345,24 @@ VelocityEstimateResult estimateVelocity(const std::vector<DopplerPoint>& doppler
     return result;
 }
 
+Eigen::Vector3f lowPassFilterVelocity(const Eigen::Vector3f& raw_velocity)
+{
+    // 一阶低通滤波：
+    // filtered = alpha * raw + (1 - alpha) * previous
+    // alpha 越小，输出越平滑，但响应越慢。
+    if (!has_filtered_velocity)
+    {
+        filtered_velocity = raw_velocity;
+        has_filtered_velocity = true;
+        return filtered_velocity;
+    }
+
+    filtered_velocity =
+        VELOCITY_FILTER_ALPHA * raw_velocity +
+        (1.0f - VELOCITY_FILTER_ALPHA) * filtered_velocity;
+    return filtered_velocity;
+}
+
 void logFrameSummary(const RadarFrameSummary& summary,
                      const std::vector<const RadarPoint*>& selected_points,
                      const VelocityEstimateResult& velocity_result)
@@ -476,10 +498,12 @@ void cloudCallback(const sensor_msgs::PointCloud2ConstPtr& msg)
     velocity_msg.header = msg->header;
     if (velocity_result.success)
     {
-        vx_msg.data = velocity_result.velocity.x();
-        velocity_msg.vector.x = velocity_result.velocity.x();
-        velocity_msg.vector.y = velocity_result.velocity.y();
-        velocity_msg.vector.z = velocity_result.velocity.z();
+        const Eigen::Vector3f smoothed_velocity =
+            lowPassFilterVelocity(velocity_result.velocity);
+        vx_msg.data = smoothed_velocity.x();
+        velocity_msg.vector.x = smoothed_velocity.x();
+        velocity_msg.vector.y = smoothed_velocity.y();
+        velocity_msg.vector.z = smoothed_velocity.z();
     }
     else
     {
